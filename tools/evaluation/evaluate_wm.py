@@ -26,23 +26,39 @@ from wm.data.dataset import create_multiplayer_loader
 from wm.world_model.multi_wrapper_world_model import MultiWrapperWorldModel
 
 PUCK_RGB = (240, 220, 90)
+TEXT_OUTLINE_RGB = (255, 178, 90)  # wm.env.render_match._OUTLINE_COLOR
 # Mallet colors are fixed per mallet in every view (wm/env/render_iso.py's mcol): p0 drives the blue
 # mallet, p1 the red one -- so each player's own mallet is findable in its own view.
 OWN_MALLET_RGB = ((90, 160, 240), (240, 110, 110))
 
 
-def puck_centroid(video: torch.Tensor, tol: float = 45.0, min_px: int = 3, color=PUCK_RGB):
+def puck_centroid(video: torch.Tensor, tol: float | None = None, min_px: int = 3, color=PUCK_RGB):
     """video (..., T, C, H, W) in [0, 1] -> (centroid (..., T, 2) in px, present (..., T) bool) of
-    the pixels within `tol` of `color` (the puck by default)."""
+    the pixels within `tol` of `color` (the puck by default).
+
+    Other things on screen are nearly puck-coloured. The gold goal frame is kept out by a tight `tol` for the
+    puck (22; mallets use 45), and the score text by skipping the header. Text across the table, such as
+    "P0 SCORES", can't be told apart by colour, so the puck counts as not present there. Checked
+    against the simulator's positions: within 0.5 px (median) on frames that went through the codec."""
+    if tol is None:
+        tol = 22.0 if color == PUCK_RGB else 45.0
     rgb = torch.tensor(color, device=video.device, dtype=video.dtype).view(3, 1, 1) / 255
     mask = ((video - rgb).abs().amax(dim=-3) < tol / 255).float()  # (..., T, H, W)
+    header = round(mask.shape[-1] * 11 / 64)  # as in wm.env.render_match.panel_frame
+    mask[..., :header, :] = 0
     count = mask.sum(dim=(-2, -1))
     h, w = mask.shape[-2:]
     ys = torch.arange(h, device=video.device, dtype=video.dtype).view(h, 1)
     xs = torch.arange(w, device=video.device, dtype=video.dtype).view(1, w)
     cy = (mask * ys).sum(dim=(-2, -1)) / count.clamp(min=1)
     cx = (mask * xs).sum(dim=(-2, -1)) / count.clamp(min=1)
-    return torch.stack([cx, cy], dim=-1), count >= min_px
+    present = count >= min_px
+    if color == PUCK_RGB:
+        middle, half = header + w // 2, w // 8  # rows the text is centred on, away from the gold goal frame
+        outline = torch.tensor(TEXT_OUTLINE_RGB, device=video.device, dtype=video.dtype).view(3, 1, 1) / 255
+        text = (video[..., middle - half:middle + half, :] - outline).abs().amax(dim=-3) < 30 / 255
+        present &= text.sum(dim=(-2, -1)) < 35  # at least 44 with text, at most 27 without
+    return torch.stack([cx, cy], dim=-1), present
 
 
 def fresh(batch: VideoActionBatch) -> VideoActionBatch:

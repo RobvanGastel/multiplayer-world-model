@@ -125,6 +125,12 @@ class LatentWorldModel(nn.Module):
         if self.config.use_clean_past:
             assert self.bos is not None
             shifted_z = torch.cat([self.bos[None, None].repeat(z.shape[0], 1, 1, 1, 1), z[:, :-1]], dim=1)
+            past_noise = getattr(self.config, "past_noise", 0.0)
+            if self.training and past_noise > 0:
+                # In play the past is the model's own, slightly wrong output. Half of the training windows get a
+                # past with noise of a random strength up to past_noise (latents have a spread of about 1).
+                level = past_noise * torch.rand(len(z), device=z.device) * (torch.rand(len(z), device=z.device) < 0.5)
+                shifted_z = shifted_z + level.view(-1, 1, 1, 1, 1) * torch.randn_like(shifted_z)
 
         # Diagonal loss: standard flow matching on the full batch.
         z_t, v, tau = self.prepare_training_inputs(z)

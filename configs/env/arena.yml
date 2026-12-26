@@ -1,0 +1,10 @@
+# Human-paced air hockey: wm.env.arena.ArenaConfig fields, before its 3x length scaling.
+# Everything left out keeps ArenaConfig's default.
+n_mallets: 2
+thrust: 800.0             # mallet acceleration in board units/s^2
+mallet_drag: 1.0          # a released mallet loses 40% of its speed in 0.5 s
+mallet_spin: false        # spinning would rotate the controls of a mallet after contacts
+goal_full_cross: true     # the whole puck has to pass the goal line, between the posts
+mallet_max_speed: 140.0
+puck_max_speed: 190.0     # a full-speed puck crosses one half in 0.53 s
+max_steps: 1200           # 20 s shot clock

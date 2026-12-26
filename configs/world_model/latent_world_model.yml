@@ -4,29 +4,30 @@ n_players: 2
 wm_config:
   actions:
     valid_keys: [w, a, s, d]
-    source_fps: 60
+    source_fps: 20
     # Must equal the rate of the action stream the loaders deliver: nothing resamples actions (the
-    # dataset hands over one action per recorded 60fps frame). target_fps 30 made
+    # dataset hands over one action per frame, at video.fps). Half of it made
     # action_temporal_downsampling 1 instead of 2, so each latent (2 frames) read one action from
     # ~half its own time index -- stale, uninformative actions the model learned to ignore.
-    # 60 gives 2 actions per latent, latent j <- actions 2j-1, 2j (the transitions into its frames).
-    target_fps: 60
+    # Equal to video.fps gives 2 actions per latent, latent j <- actions 2j-1, 2j (the transitions into its frames).
+    target_fps: 20
 
   video:
     height: 160
     width: 128
     channels: 3
     timesteps: 40
-    fps: 60
+    # 20 of the 60 recorded frames per second (tools/encode_latents.py), so the 40 frames the model sees are 2 s of play.
+    fps: 20
 
-  # The codec2 snapshot (~step 67k) that the world model was trained with. Its latent mean/std are
-  # stored in the codec checkpoint, so the world model only works with this exact codec.
-  codec_checkpoint: runs/codec.pt
+  # The codec that encoded the latents. Its latent mean/std are stored in the checkpoint, so a world model
+  # only works with the exact codec it was trained with.
+  codec_checkpoint: runs/codec/codec.pt
   # Optional override of the codec latent mean/std; normally read from the codec checkpoint.
   latent_mean_std: null
 
   causal: true
-  activation_checkpointing: true
+  activation_checkpointing: psd-only
 
   # PSD-M self-distillation: progressive self-distillation with midpoint targets; see "How to build a
   # consistency model" (https://arxiv.org/abs/2505.18825) and the equivalent scheme in "One Step

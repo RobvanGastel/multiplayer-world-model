@@ -1,0 +1,34 @@
+# tools/agent/train_league.py: PPO for the agents. One run per entry of `runs`, all in parallel.
+env: configs/env/arena.yml
+league: runs/league
+seed: 0
+init: ""                 # a finished league to continue from
+
+iterations: 1500
+num_games: 8192
+rollout: 32              # decisions (0.1 s each) per game and iteration
+hidden: 256
+learning_rate: 5.0e-4
+gamma: 0.99
+gae_lambda: 0.95
+epochs: 3
+minibatches: 8
+clip: 0.2
+ent_coef: 0.01
+snapshot_every: 50
+
+# Ranges drawn per round (see wm/env/batch_match.py). Styles left out use the full [-1, 1].
+styles: {}
+style_reward: {}         # overrides of STYLE_REWARD, and of GUARD_COST as `guard`
+delay: [1, 3]            # reaction time in decisions: 100 to 300 ms
+
+# The population. A name's settings override the ones above.
+runs:
+  generalist_s0: {seed: 0}
+  generalist_s1: {seed: 1}
+  generalist_s2: {seed: 2}
+  striker:  {seed: 3, styles: {press: [0.3, 1.0]}}
+  keeper:   {seed: 4, styles: {press: [-1.0, -0.3]}}
+  sharp:    {seed: 5, delay: [1, 1]}
+  casual:   {seed: 6, delay: [3, 3], styles: {calm: [0.3, 1.0]}}
+  allround: {seed: 7, delay: [2, 2], styles: {press: [-0.3, 0.3]}}

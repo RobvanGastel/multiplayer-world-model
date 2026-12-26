@@ -19,6 +19,7 @@ from torch import Tensor, nn
 
 from wm.codec.model import VideoCodecOutputs
 from wm.codec.dino import DinoModel, DinoPerceptualLoss
+from wm.training.distributed import mean_across_ranks
 
 
 def calculate_adaptive_weight(
@@ -32,9 +33,11 @@ def calculate_adaptive_weight(
     Balances ``other_loss`` against ``anchor_loss`` by the ratio of their gradient norms w.r.t. the
     decoder's last layer, so each perceptual term contributes a comparable gradient magnitude to the
     L1 anchor. The returned factor is detached (it scales the loss but carries no gradient itself).
+    The gradients are averaged over all GPUs first, so the factor is that of the whole batch.
     """
     anchor_grads = torch.autograd.grad(anchor_loss, last_layer, retain_graph=True)[0]
     other_grads = torch.autograd.grad(other_loss, last_layer, retain_graph=True)[0]
+    anchor_grads, other_grads = mean_across_ranks(anchor_grads), mean_across_ranks(other_grads)
     return (anchor_grads.norm() / (other_grads.norm() + 1e-6)).clamp(0.0, max_weight).detach()
 
 

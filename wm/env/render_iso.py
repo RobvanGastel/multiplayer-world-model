@@ -1,18 +1,16 @@
 from __future__ import annotations
-import argparse
 
 import numpy as np
 from PIL import Image, ImageDraw
 
 from wm.env.arena import ArenaConfig, ArenaOracle
-from wm.env.policies import make_policies
 
 
 PUCK_DRAW_FRAC = 1.0
 MALLET_DRAW_FRAC = 1.0
 PUCK_HEIGHT_FRAC = 0.25
 MALLET_HEIGHT_FRAC = 0.3
-# Canvas background; tools/agent/collect_matches.py pads frames with the same colour.
+# Canvas background; tools/agent/collect.py pads frames with the same colour.
 BACKGROUND_COLOR = (16, 18, 26)
 
 class _Cam:

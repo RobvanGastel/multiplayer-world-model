@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 from torch import Tensor
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
 from wm.data.batch import VideoActionBatch
 from wm.world_model.action_configs import ActionTensors, stack_action_tensors
@@ -18,12 +18,13 @@ from wm.world_model.action_configs import ActionTensors, stack_action_tensors
 class ClipIndexEntry:
     path: Path
     num_frames: int  # stored frames, i.e. manifest "length" + 1 (see save_view)
+    hold: int = 60  # how many of them are the pause at the end
 
 
 def index_matches(root_dir: str | Path, views: tuple[str, ...] = ("p0", "p1")) -> list[ClipIndexEntry]:
     """List every game-view clip in `views` across every manifest_*.jsonl shard under `root_dir`,
     without opening any .pt file: each manifest entry already records its clip's frame count via
-    "length" (== stored frames - 1, see tools/agent/collect_matches.py's save_view/save_game).
+    "length" (== stored frames - 1, see tools/agent/collect.py's save_view/save_game).
 
     Both create_dataloader (video-only) and create_loader (action-conditioned) use the default
     views=("p0", "p1") -- both players' clips carry real actions now (see ActionClipDataset)."""
@@ -40,6 +41,7 @@ def index_matches(root_dir: str | Path, views: tuple[str, ...] = ("p0", "p1")) -
                         entries.append(ClipIndexEntry(
                             path=matches_dir / clip["file"],
                             num_frames=clip["length"] + 1,
+                            hold=game.get("hold", 60),
                         ))
     return entries
 
@@ -48,13 +50,15 @@ class MatchClipDataset(Dataset):
     """Samples a random fixed-length video window from each collected match clip.
 
     Clips shorter than `clip_len` (e.g. quick own-goals) can't fill a window and
-    are dropped at index time.
+    are dropped at index time. frame_step: take every n-th recorded frame. round_end_share: this
+    share of the windows is placed so that it shows the end of the round and its message appearing.
     """
 
-    def __init__(self, root_dir: str | Path, clip_len: int) -> None:
-        self.clip_len = clip_len
+    def __init__(self, root_dir: str | Path, clip_len: int, frame_step: int = 1, round_end_share: float = 0.0) -> None:
+        self.clip_len, self.frame_step, self.round_end_share = clip_len, frame_step, round_end_share
+        self.span = (clip_len - 1) * frame_step + 1
         all_entries = index_matches(root_dir)
-        self.entries = [e for e in all_entries if e.num_frames >= clip_len]
+        self.entries = [e for e in all_entries if e.num_frames >= self.span]
         if not self.entries:
             raise ValueError(
                 f"No clips with >= {clip_len} frames found under {root_dir} "
@@ -69,8 +73,12 @@ class MatchClipDataset(Dataset):
         # Our own files, but torch>=2.6 defaults weights_only=True which would
         # reject the plain str fields (outcome/view/player/role) alongside frames.
         frames = torch.load(entry.path, map_location="cpu", weights_only=False, mmap=True)["frames"]
-        start = random.randint(0, frames.shape[0] - self.clip_len)
-        return frames[start:start + self.clip_len]
+        last = frames.shape[0] - self.span
+        start = random.randint(0, last)
+        if self.round_end_share and random.random() < self.round_end_share:
+            message = frames.shape[0] - entry.hold  # first frame with the message
+            start = random.randint(min(last, max(0, message - self.span + 1)), min(last, message))
+        return frames[start:start + self.span:self.frame_step].clone()
 
 
 def collate_video(batch: list[Tensor]) -> VideoActionBatch:
@@ -86,18 +94,34 @@ def _worker_init_fn(worker_id: int) -> None:
     random.seed(torch.initial_seed() % (2 ** 32))
 
 
+def _order(dataset: Dataset, shuffle: bool, seed: int | None, distributed: bool) -> dict:
+    """The DataLoader arguments that decide which samples it draws. With distributed (multi-GPU
+    training), each process gets its own part of the dataset every epoch, and its own clip windows
+    (its global torch seed differs, see wm.training.distributed.seed_process)."""
+    if distributed and torch.distributed.is_initialized():
+        sampler = DistributedSampler(dataset, shuffle=shuffle, seed=seed or 0, drop_last=True)
+        return dict(sampler=sampler, generator=torch.Generator().manual_seed(torch.initial_seed()))
+    # Fixed generator (rather than global torch seeding) so the val/metrics loaders sample the
+    # same held-out subsample on every eval regardless of train-loop RNG state at call time.
+    generator = torch.Generator().manual_seed(seed) if seed is not None else None
+    return dict(shuffle=shuffle, generator=generator)
+
+
 def create_dataloader(
     root_dir: str | Path,
     clip_len: int,
     batch_size: int,
     num_workers: int = 4,
     shuffle: bool = True,
+    distributed: bool = False,
+    frame_step: int = 1,
+    round_end_share: float = 0.0,
 ) -> DataLoader:
-    dataset = MatchClipDataset(root_dir, clip_len)
+    dataset = MatchClipDataset(root_dir, clip_len, frame_step, round_end_share)
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        **_order(dataset, shuffle, None, distributed),
         num_workers=num_workers,
         collate_fn=collate_video,
         worker_init_fn=_worker_init_fn if num_workers > 0 else None,
@@ -113,7 +137,7 @@ class ActionClipDataset(Dataset):
 
     Both p0 ("striker") and p1 ("defender") clips carry real actions (p1's is the opponent
     policy's mirrored-frame action, see AirHockeyMatchEnv.step's `defender_action` and
-    tools/agent/collect_matches.py's save_game), so both are included as independent examples --
+    tools/agent/collect.py's save_game), so both are included as independent examples --
     each already has its own view-consistent (frames, actions) pairing, no player-identity
     conditioning needed to tell them apart.
     """
@@ -136,7 +160,7 @@ class ActionClipDataset(Dataset):
         payload = torch.load(entry.path, map_location="cpu", weights_only=False, mmap=True)
         frames = payload["frames"]
         # actions_wasd is one shorter than frames (frame[t]/action[t] together explain the
-        # transition to frame[t+1] -- see collect_matches.py's save_game), so a clip_len-frame
+        # transition to frame[t+1] -- see collect.py's save_game), so a clip_len-frame
         # window only has clip_len - 1 real actions.
         actions_wasd = payload["actions_wasd"]
         start = random.randint(0, frames.shape[0] - self.clip_len)
@@ -160,27 +184,22 @@ def create_loader(
     clip_len: int,
     batch_size: int,
     # a plain object with .valid_keys (must be ("w", "a", "s", "d"), the only keys
-    # tools/agent/collect_matches.py's actions_to_wasd produces) -- e.g. model.config.actions,
+    # tools/agent/collect.py's keys_to_wasd produces) -- e.g. model.config.actions,
     # loaded from configs/world_model/latent_world_model.yml.
     actions_config,
     num_workers: int = 4,
     shuffle: bool = True,
     seed: int | None = None,
+    distributed: bool = False,
 ) -> DataLoader:
     dataset = ActionClipDataset(root_dir, clip_len)
-    generator = None
-    if seed is not None:
-        # Fixed generator (rather than global torch seeding) so the val/metrics loaders sample the
-        # same held-out subsample on every eval regardless of train-loop RNG state at call time.
-        generator = torch.Generator().manual_seed(seed)
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        **_order(dataset, shuffle, seed, distributed),
         num_workers=num_workers,
         collate_fn=partial(collate_action, actions_config=actions_config),
         worker_init_fn=_worker_init_fn if num_workers > 0 else None,
-        generator=generator,
         drop_last=True,
         pin_memory=True,
     )
@@ -190,7 +209,7 @@ def create_loader(
 class GameIndexEntry:
     path_p0: Path
     path_p1: Path
-    num_frames: int  # shared by both views (see collect_matches.py's save_game)
+    num_frames: int  # shared by both views (see collect.py's save_game)
 
 
 def index_games(root_dir: str | Path) -> list[GameIndexEntry]:
@@ -220,7 +239,7 @@ class MultiPlayerActionClipDataset(Dataset):
     ever returns one player's view per sample.
 
     Both players' clips of a game share the same frame count (see index_games -- both p0/p1
-    lengths come from collect_matches.py's save_game, which pads both views identically), so a
+    lengths come from collect.py's save_game, which pads both views identically), so a
     single random crop offset applies to both -- p0 and p1 frame `t` always depict the same
     simulation timestep.
     """
@@ -272,6 +291,7 @@ def create_multiplayer_loader(
     num_workers: int = 4,
     shuffle: bool = True,
     seed: int | None = None,
+    distributed: bool = False,
 ) -> DataLoader:
     """MultiWrapperWorldModel's counterpart to create_loader: each dataset item is one game (both
     players -- MultiPlayerActionClipDataset is p0/p1-specific, matching this repo's 2-player
@@ -279,22 +299,41 @@ def create_multiplayer_loader(
     dimension is `batch_size * 2`, matching MultiWrapperWorldModel(n_players=2)'s expected
     grouping."""
     dataset = MultiPlayerActionClipDataset(root_dir, clip_len)
-    generator = None
-    if seed is not None:
-        # Fixed generator (rather than global torch seeding) so the val/metrics loaders sample the
-        # same held-out subsample on every eval regardless of train-loop RNG state at call time.
-        generator = torch.Generator().manual_seed(seed)
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        **_order(dataset, shuffle, seed, distributed),
         num_workers=num_workers,
         collate_fn=partial(collate_multiplayer_action, actions_config=actions_config),
         worker_init_fn=_worker_init_fn if num_workers > 0 else None,
-        generator=generator,
         drop_last=True,
         pin_memory=True,
     )
+
+
+def join_rounds(games: list[dict], td: int) -> list[dict]:
+    """The rounds of each match behind each other as one long game, so a training window can cross from the
+    pause after a goal into the next round. Clips on their own never show what follows a goal.
+
+    games: one latent shard's, whose names are match_<id>_game<n>_p0.pt. A clip has one action fewer than
+    frames, so its last key is held for the step into the next round."""
+    matches: dict[str, list[dict]] = {}
+    for g in games:
+        matches.setdefault(g["p0"].rsplit("_game", 1)[0], []).append(g)
+    joined = []
+    for name, rounds in matches.items():
+        rounds.sort(key=lambda g: int(g["p0"].rsplit("_game", 1)[1].split("_")[0]))
+        match = {"p0": name, "p1": name, "rounds": len(rounds)}
+        for p in ("p0", "p1"):
+            match[f"z_{p}"] = torch.cat([g[f"z_{p}"] for g in rounds])
+            keys = []
+            for g in rounds:
+                k, n = g[f"actions_{p}"], g[f"z_{p}"].shape[0] * td
+                keys.append(torch.cat([k, k[-1:]])[:n])
+            match[f"actions_{p}"] = torch.cat(keys)
+            assert len(match[f"actions_{p}"]) == len(match[f"z_{p}"]) * td
+        joined.append(match)
+    return joined
 
 
 class LatentMultiPlayerDataset(Dataset):
@@ -305,9 +344,9 @@ class LatentMultiPlayerDataset(Dataset):
     Latent crops start at any latent index s, i.e. video frame s * td -- the codec's temporal conv
     has kernel == stride == td, so a full-game encoding sliced there equals encoding that window
     (encode_latents.py checks this). Actions keep the video loader's convention of one fewer than
-    the window's frames."""
+    the window's frames. With join_rounds a window may cross from one round of a match into the next."""
 
-    def __init__(self, latents_dirs: list[str | Path], n_latents: int) -> None:
+    def __init__(self, latents_dirs: list[str | Path], n_latents: int, join: bool = False) -> None:
         self.n_latents = n_latents
         games = []
         for latents_dir in latents_dirs:
@@ -320,14 +359,16 @@ class LatentMultiPlayerDataset(Dataset):
                 codec = payload["codec_checkpoint"]
                 assert getattr(self, "codec_checkpoint", codec) == codec, f"{shard}: mixed codecs"
                 self.codec_checkpoint = codec
-                games += payload["games"]
+                games += join_rounds(payload["games"], self.temporal_downsampling) if join else payload["games"]
         self.games = [g for g in games if g["z_p0"].shape[0] >= n_latents]
+        # one entry per round, so an epoch and each round's share of it stay the same when rounds are joined
+        self.order = [i for i, g in enumerate(self.games) for _ in range(g.get("rounds", 1))]
 
     def __len__(self) -> int:
-        return len(self.games)
+        return len(self.order)
 
     def __getitem__(self, idx: int) -> list[tuple[Tensor, Tensor]]:
-        game = self.games[idx]
+        game = self.games[self.order[idx]]
         start = random.randint(0, game["z_p0"].shape[0] - self.n_latents)
         f0, n_actions = start * self.temporal_downsampling, self.n_latents * self.temporal_downsampling - 1
         return [
@@ -354,19 +395,20 @@ def create_latent_multiplayer_loader(
     num_workers: int = 4,
     shuffle: bool = True,
     seed: int | None = None,
+    distributed: bool = False,
+    join: bool = False,
+    latents_dir: str = "latents",
 ) -> DataLoader:
-    """create_multiplayer_loader over `<root>/latents` of each root (see LatentMultiPlayerDataset)."""
+    """create_multiplayer_loader over `<root>/<latents_dir>` of each root (see LatentMultiPlayerDataset)."""
     roots = root_dir if isinstance(root_dir, list) else [root_dir]
-    dataset = LatentMultiPlayerDataset([Path(r) / "latents" for r in roots], n_latents)
-    generator = torch.Generator().manual_seed(seed) if seed is not None else None
+    dataset = LatentMultiPlayerDataset([Path(r) / latents_dir for r in roots], n_latents, join)
     return DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=shuffle,
+        **_order(dataset, shuffle, seed, distributed),
         num_workers=num_workers,
         collate_fn=partial(collate_multiplayer_latents, actions_config=actions_config),
         worker_init_fn=_worker_init_fn if num_workers > 0 else None,
-        generator=generator,
         drop_last=True,
         pin_memory=True,
         persistent_workers=num_workers > 0,

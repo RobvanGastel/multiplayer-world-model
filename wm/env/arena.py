@@ -4,6 +4,11 @@ import math
 
 import numpy as np
 import pymunk
+import yaml
+
+# The puck drops in at the centre line with a speed between these shares of cfg.puck_max_speed.
+DROP_SPEED_MIN_FRAC = 0.15
+DROP_SPEED_MAX_FRAC = 0.75
 
 
 @dataclass
@@ -27,6 +32,13 @@ class ArenaConfig:
     puck_friction: float = 0.02 # near-frictionless plane
     linear_damping: float = 0.15 # gentle global drag so energy bleeds off
     thrust: float = 1500.0 # force magnitude per action step
+    mallet_drag: float = 0.0 # per-second exponential slow-down of the mallets, so they stop when keys are released
+    # True lets friction spin the mallets. Thrust is applied in the mallet's own frame, so its keys then end up
+    # pushing in a rotated direction.
+    mallet_spin: bool = True
+    # True: a goal counts once the whole puck is past the goal line, and the goals have side walls.
+    # False: it counts when the puck's front edge touches the line with its centre between the posts.
+    goal_full_cross: bool = False
     mallet_max_speed: float = 366.667
     puck_max_speed: float = 533.334
     hidden_field: bool = False # constant force field on the puck
@@ -52,6 +64,26 @@ class ArenaConfig:
         self.mallet_max_speed *= s
         self.puck_max_speed *= s
         self.hidden_field_max *= s
+
+
+def load_arena_config(path: str, **overrides) -> ArenaConfig:
+    """ArenaConfig from a yaml file of (unscaled) field values, e.g. configs/env/arena.yml."""
+    with open(path) as f:
+        return ArenaConfig(**{**yaml.safe_load(f), **overrides})
+
+
+def wall_segments(cfg: ArenaConfig) -> list:
+    """((x0, y0), (x1, y1)) of every wall: top, bottom, the two end walls with a gap for the goal, and with
+    goal_full_cross the side walls of both goals. A goal ends the round before the puck reaches its back."""
+    w, h = cfg.width, cfg.height
+    y0, y1 = h * 0.25, h * 0.75
+    walls = [((0, 0), (w, 0)), ((0, h), (w, h)),
+             ((0, 0), (0, y0)), ((0, y1), (0, h)), ((w, 0), (w, y0)), ((w, y1), (w, h))]
+    if cfg.goal_full_cross:
+        depth = 3 * cfg.puck_radius
+        walls += [((x, y), (x + side * depth, y)) for x, side in ((0, -1), (w, 1)) for y in (y0, y1)]
+    return walls
+
 
 class ArenaOracle:
     """Deterministic air-hockey arena simulator."""
@@ -103,18 +135,7 @@ class ArenaOracle:
     def _add_walls(self):
         cfg = self.cfg
         t = cfg.wall_thickness
-        w, h = cfg.width, cfg.height
-        gh = h * 0.5
-        gy0, gy1 = (h - gh) / 2, (h + gh) / 2   # goal slot y-range
-
-        # top and bottom are solid
-        segs = [((0, 0), (w, 0)), ((0, h), (w, h))]
-        # left and right walls have a GAP at the goal slot so the puck can enter
-        # and score to the pixel instead of bouncing off the goal.
-        segs += [((0, 0), (0, gy0)), ((0, gy1), (0, h))]     # left wall, gapped
-        segs += [((w, 0), (w, gy0)), ((w, gy1), (w, h))]     # right wall, gapped
-
-        for a, b in segs:
+        for a, b in wall_segments(cfg):
             seg = pymunk.Segment(self.space.static_body, a, b, t / 2)
             seg.elasticity = cfg.wall_elasticity
             seg.friction = 0.1
@@ -123,7 +144,8 @@ class ArenaOracle:
 
     def _add_mallet(self, idx: int):
         cfg = self.cfg
-        m = pymunk.moment_for_circle(cfg.mallet_mass, 0, cfg.mallet_radius)
+        m = (pymunk.moment_for_circle(cfg.mallet_mass, 0, cfg.mallet_radius) if cfg.mallet_spin
+             else float("inf"))
         body = pymunk.Body(cfg.mallet_mass, m)
         # In two-mallet airhockey, mallet 0 = striker (left, attacks far goal),
         # mallet 1 = defender (right, guards far goal). Otherwise spread on the left.
@@ -183,6 +205,8 @@ class ArenaOracle:
                 self.puck.apply_force_at_local_point(self.field, (0, 0))
             self.space.step(cfg.dt / cfg.substeps)
             for body in self.mallets:
+                if cfg.mallet_drag:
+                    body.velocity *= math.exp(-cfg.mallet_drag * cfg.dt / cfg.substeps)
                 self._clamp_speed(body, cfg.mallet_max_speed)
             self._clamp_speed(self.puck, cfg.puck_max_speed)
             self._confine_mallets()
@@ -235,15 +259,17 @@ class ArenaOracle:
         p = self.puck.position
         g = self.goal
         r = cfg.puck_radius
-        # pixel-precise: the puck's leading edge must actually reach the goal
-        # line (the wall), and its center must be within the goal's y-slot.
-        in_slot = g["y0"] <= p.y <= g["y1"]
-        reached_right = (p.x + r) >= cfg.width - 1e-6
-        reached_left = (p.x - r) <= 0.0 + 1e-6
-        if in_slot and reached_right:
+        if cfg.goal_full_cross:
+            # the puck's trailing edge is past the line; the walls leave no other way there than the goal
+            reached_right, reached_left = p.x - r >= cfg.width, p.x + r <= 0.0
+        else:
+            in_slot = g["y0"] <= p.y <= g["y1"]
+            reached_right = in_slot and (p.x + r) >= cfg.width - 1e-6
+            reached_left = in_slot and (p.x - r) <= 0.0 + 1e-6
+        if reached_right:
             self.done = True
             self.outcome = "goal"          # striker scores far goal
-        elif in_slot and reached_left and cfg.n_mallets == 2:
+        elif reached_left and cfg.n_mallets == 2:
             self.done = True
             # opponent scored (puck reached this side's goal; not necessarily a literal own-goal touch)
             self.outcome = "conceded"

@@ -1,5 +1,4 @@
 # tools/train_wm.py's training-loop defaults
-# Settings of the reported model (runs/wm/world_model.pt): 140k steps
 seed: 3
 cuda: true
 
@@ -7,12 +6,17 @@ steps: 140000
 batch_size: 256
 
 # Separate collected-data directories (each with its own manifest_*.jsonl shards + matches/, see
-# tools/agent/collect_matches.py --out-dir), not a split within one directory. test_root needs a
-# held-out collection run of its own -- collect_matches.py --out-dir <test_root>.
-train_root: [data/train]
-test_root: [data/test]
+# tools/agent/collect.py --out-dir), not a split within one directory. test_root needs a
+# held-out collection run of its own -- collect.py --split test --out-dir <test_root>.
+# train_release: 700 extra games in which players sometimes let go of all keys (collect.py --release-every 3).
+train_root: [/data/hockey/train, /data/hockey/train_release]
+test_root: [/data/hockey/test]
 
 latents: true
+# Made by tools/encode_latents.py: 20 fps, short pauses, keys that don't give a new round away.
+latents_dir: latents_20fps
+# Join the rounds of a match, so training windows also show what comes after a goal.
+join_rounds: true
 num_workers: 6
 
 validation_batch_size: 16
@@ -36,5 +40,5 @@ log_every: 1
 # Checkpoint (with optimizer state, for --resume) every 500 steps, about 20 minutes.
 save_every: 500
 # Its own folder: the trainer writes world_model_config.yaml next to the checkpoint, and this must
-# never overwrite the trained model in runs/wm/.
-save_path: runs/wm/world_model.pt
+# never overwrite the trained model in runs/world_model/.
+save_path: runs/wm_train/world_model.pt

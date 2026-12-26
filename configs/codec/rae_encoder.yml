@@ -20,4 +20,4 @@ bottleneck:
 
 compile_dino: false
 # Directory holding pretrained DINOv3 .pth weight files 
-dino_weights_dir: weights/
+dino_weights_dir: /models

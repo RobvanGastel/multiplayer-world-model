@@ -1,22 +1,31 @@
-# tools/train_codec.py's training-loop defaults
+# tools/train_codec.py's defaults. Trains only the decoder of runs/codec further, on 20 frames per second. The encoder and the
+# latent mean/std don't change, so the latents and the world models trained on them stay valid.
+# To train a whole codec from scratch instead: decoder_only false, init_from and resume null, frame_step 1,
+# round_end_share 0, batch_size 96, lr 2.4e-3, steps 100000, warmup_steps 1000 and its own save_path, because a
+# world model only works with the codec it was trained with. runs/codec was trained that way.
+decoder_only: true
+init_from: runs/codec/codec.pt
+frame_step: 3
+# One in 4 clips shows the end of a round, where the message can appear between the two frames of a latent.
+round_end_share: 0.25
+
 seed: 0
 cuda: true
 compile: false
 
-data_root: data/train
+data_root: /dataB6/rob/datasets/hockey/train
 clip_len: 16
-batch_size: 96
+batch_size: 16
 num_workers: 6
 
-# linearly scaled with batch_size (Goyal et al.) from the original 1e-4
-# tuned for batch_size: 4 -- 12x batch -> 12x lr.
-lr: 2.4e-3
+# low, because the decoder is already trained
+lr: 3.0e-4
 weight_decay: 0.1
 adam_beta1: 0.9
 adam_beta2: 0.95
 
-steps: 100000
-warmup_steps: 1000
+steps: 16000   # about 8 hours on one RTX 6000
+warmup_steps: 500
 constant_steps: 0
 # null = steps - warmup_steps - constant_steps (decay for the rest of
 # training)
@@ -27,13 +36,13 @@ latents_ema_decay: 0.99
 
 log_every: 50
 save_every: 1000
-save_path: runs/codec.pt
+save_path: runs/codec/codec.pt
 
-# path to a codec checkpoint to resume model weights + latent mean/std
-resume: null
+# path to a codec checkpoint to continue from: weights, latent mean/std, step and optimizer
+resume: runs/codec/codec.pt
 
 # 0 disables visualization evaluation
-vis_every: 50
+vis_every: 0
 vis_num_clips: 4
 vis_upscale: 3
-vis_dir: runs/codec
+vis_dir: runs/

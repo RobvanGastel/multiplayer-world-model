@@ -1,36 +1,33 @@
-# tools/agent/collect_matches.py defaults. Command-line flags override any key here.
-#
-# The world model in runs/wm/ was trained on two collections made with this recipe:
-#   train : --random-frac 0.3 --seed 42 --out-dir .../train
-# Give every collection its own --seed, so no two of them replay the same games.
+# tools/agent/collect.py defaults. Command-line flags override any key here.
+env: configs/env/arena.yml
+league: runs/league             # agents: <league>/<name>/{last.pt, snap_*.pt, config.json}
+held_out: generalist_s2         # plays only with --split test
+seed: 0                         # give every collection its own seed
 
-# PPO agents to play with (glob patterns or paths), alternated every `switch_every` matches.
-checkpoints_glob: ["runs/ppo_*/*_best.pt"]
-switch_every: 10
-seed: 0
-
-# Matches per run, and where they start
-num_matches: 1500
-start_idx: 0
+num_games: 7000                 # over all shards
+shards: 1
 shard: 0
-
-# Match format: first to `win_games` goals, at most `best_of` games.
-best_of: 5
+best_of: 5                      # a match is first to `win_games` goals, at most `best_of` games
 win_games: 3
 
-# Actions. Execute every action as the W/A/S/D keys it is recorded as, so the recorded keys
-# describe the real control exactly. Without it, the agents' continuous thrust is only rounded to
-# keys when recorded, and 41% of the per-axis labels misstate what was played.
-wasd_actions: true
-# Average fraction of steps each player spends holding a random key combination (0 = pure agent
-# play), for random_hold_min..random_hold_max frames at a time.
-random_frac: 0.0
-random_hold_min: 6
-random_hold_max: 30
+# What kind of match, as shares. Agents, styles and reaction times are drawn at random.
+mix:
+  strong: 0.4                   # two finished agents
+  uneven: 0.2                   # a finished agent against an early snapshot
+  random_keys: 0.3              # two finished agents that each hold random keys `random_frac` of the time
+  passive: 0.1                  # a finished agent against a player that is idle or presses mostly random keys
+draws: 0.1                      # share of games that run out of time; the rest end in a goal
+max_tries: 40                   # replays to get the wanted outcome, before taking what comes
+early: [50, 300]                # training iterations that early snapshots come from
+random_frac: 0.3
+random_hold: [6, 30]            # frames a random key is held
+hold: [4, 8]                    # frames an agent holds a key: trained at 6, varied so the model learns no rhythm
 
-# Rendering. frame_size is the board's width and height before the header bar; pad_height pads the
-# frame (board + header) to a height the codec can encode, a multiple of its 32x downsampling.
+# Moments where a player lets go of all keys, as people do. Off for the main set; the extra games use 3.
+release_every: null             # average seconds between them
+release_secs: [0.15, 2.5]       # how long they last
+release_both: 0.6               # share where both players let go together
+
 frame_size: 128
-pad_height: 160
-# How long each game's final frame (score + outcome banner) is held before the next game starts.
-hold_secs: 1.0
+pad_height: 160                 # board + 22 px header, padded to a multiple of the codec's 32x downsampling
+hold_secs: 0.4                  # pause after a round: short enough to fit in the world model's memory with the goal

@@ -3,3 +3,6 @@ output/
 logs/
 runs/
 /data/
+web/assets/
+/weights/
+*.7z
