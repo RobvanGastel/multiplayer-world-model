@@ -87,14 +87,14 @@ python -m tools.train_codec
 python -m tools.train_wm
 ```
 
-To play inside the world model in a browser, export a checkpoint and build the site in `web/`:
+<!-- To play inside the world model in a browser, export a checkpoint and build the site in `web/`:
 
 ```bash
 python -m tools.export_onnx --checkpoint weights/world_model.pt \
     --data-root data/test --out-dir runs/onnx_web --n-diffusion-steps 1 --noise-level -1 --variants fp32 int8safe
 python -m tools.build_web --zip runs/air_hockey_web.zip
 python -m http.server 8125 -d web
-```
+``` -->
 
 ## Citing
 
