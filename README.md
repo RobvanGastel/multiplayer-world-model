@@ -2,13 +2,13 @@
 
 This is a small reproduction of MIRA (Hu et al., 2026) on a two-player air hockey game. The world model sees the last two seconds and the keys of both players, and generates the next frames for both. There is no game engine: you play inside the model.
 
-**[Play it here in your browser](https://robvangastel.github.io/hockey/)** (107 MB download, runs on your own CPU).
+**[Play it here in your browser](https://robvangastel.github.io/hockey/)** (75 MB download, runs the quantized version on your own CPU).
 
 ![The recorded game and the world model](/assets/rollout.gif?raw=true)
 
-*The world model starts from a real position and gets the same keys as the recorded game. After about a second the puck takes its own path, while the mallets keep following the keys.*
+*The world model starts from a real position and gets the same keys as the recorded game. After about a second the puck takes its own path, while the mallets keep following the keys. The unquantized version of the model.*
 
-A codec compresses each pair of frames into a small latent with a frozen DINOv3 encoder (Siméoni et al., 2025; Zheng et al., 2025). A causal diffusion transformer with 36M parameters then predicts the next latent with flow matching (Lipman et al., 2023), in one step per latent.
+A codec compresses each pair of frames into a small latent with a frozen DINOv3 encoder (Siméoni et al., 2025; Zheng et al., 2025). A causal diffusion transformer then predicts the next latent with flow matching (Lipman et al., 2023), in one step per latent. In the browser the transformer has 22M parameters and the decoder 10M, about half of the full model. The downloadable weights are the full model, with a 36M transformer.
 
 ## Most important data fixes
 
@@ -29,7 +29,7 @@ The current dataset has 7,700 training games and 300 test games.In total the gam
 
 Some remaining issues in the model:
 - **Missed goals.** The goals might be unclear, it will make mistakes in updating the scoreboard, MIRA has similar issues.
-- **Slow puck.** In the fifth second the puck moves at 65% of its real speed.
+- **Slow puck.** In the fifth second the puck moves at 58% of its real speed.
 
 ### Effect of the fixes
 
@@ -43,17 +43,17 @@ We measured the compressed model that runs in the browser. It plays 72 test game
 
 | | 0.5 s | 1 s | 2 s | 5 s |
 |---|---|---|---|---|
-| Puck error (px) | 3.0 | 9.1 | 24.2 | 31.4 |
-| Mallet error (px) | 2.1 | 4.8 | 8.2 | 11.6 |
-| Clock shows the right second | 95% | 95% | 84% | 35% |
+| Puck error (px) | 4.6 | 15.0 | 29.6 | 32.7 |
+| Mallet error (px) | 2.4 | 5.3 | 8.6 | 12.8 |
+| Clock shows the right second | 97% | 92% | 90% | 68% |
 
-Each view is 128 × 160 pixels. The codec alone places the puck 1.3 px from its real position. By five seconds the model has scored a goal of its own in 27 of the 72 games, which restarts the clock. In the other 45 games the clock is right in 57% of the views, and within one second in 98%.
+Each view is 128 × 160 pixels. The codec alone places the puck 1.3 px from its real position. By five seconds the model has scored a goal of its own in 21 of the 72 games, which restarts the clock. In the other 51 games the clock is right in 92% of the views, and within one second in all of them.
 
 **Action Recoverability Ratio (ARR).** ARR is MIRA's measure of how well the model follows the keys. A small detector on frozen DINOv3 features learns to see which keys were pressed in 0.4 seconds of real play. ARR divides its score on the generated video by its score on the recorded video after the codec. An ARR of 1 means the keys are as visible in the generated game as in the real one.
 
 | 72 test games, 5 seconds | Recorded keys | Another game's keys |
 |---|---|---|
-| World model | 0.96 (0.95 to 0.97) | 0.93 (0.91 to 0.95) |
+| World model | 0.96 (0.95 to 0.97) | 0.94 (0.91 to 0.96) |
 | Chance level | 0.83 | 0.83 |
 
 The brackets show the 95% confidence interval. With another game's keys the model can't guess the moves from the frames it has seen, so it has to follow the keys. Chance is high because each key is pressed in 64% to 82% of the 0.4 second windows, so guessing is often right.
